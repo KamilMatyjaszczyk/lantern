@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crate::model::{SystemSample, unix_timestamp};
+use crate::model::{ProcessUsage, SystemSample, unix_timestamp};
 
 #[derive(Default)]
 struct Counters {
@@ -71,9 +71,18 @@ impl Sampler {
                 sample.swap_total = Some(swap.total_bytes);
             }
         }
-        if let Some(gpu) = self.gpu.as_ref().and_then(gpu::GpuCollector::sample) {
+        if let Some(gpu) = self.gpu.as_mut().and_then(gpu::GpuCollector::sample) {
             sample.gpu_utilisation = gpu.utilisation;
             sample.gpu_temperature = gpu.temperature;
+            sample.top_gpu = gpu.top_process.and_then(|(pid, usage)| {
+                let (name, start_ticks) = process::identify(pid)?;
+                Some(ProcessUsage {
+                    pid,
+                    name,
+                    start_ticks,
+                    usage,
+                })
+            });
             if let Some(memory) = gpu.memory {
                 sample.gpu_memory_used = Some(memory.used_bytes);
                 sample.gpu_memory_total = Some(memory.total_bytes);
@@ -126,8 +135,11 @@ impl Sampler {
 
 pub fn collect_snapshot() -> io::Result<SystemSample> {
     let mut sampler = Sampler::new();
+    let mut processes = process::ProcessSampler::new();
     thread::sleep(Duration::from_millis(250));
-    sampler.sample()
+    let mut sample = sampler.sample()?;
+    processes.sample(&mut sample);
+    Ok(sample)
 }
 
 #[cfg(test)]

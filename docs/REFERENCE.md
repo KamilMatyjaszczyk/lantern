@@ -1,7 +1,7 @@
 # Technical reference
 
 Detailed behavior, data sources, event rules, storage, and development notes for
-Lantern 1.0.1. See the [README](../README.md) for installation and everyday use.
+Lantern 1.1. See the [README](../README.md) for installation and everyday use.
 
 ## Quick status check
 
@@ -211,10 +211,10 @@ Initial rules are deliberately explicit, not a learned diagnosis:
 
 | Reading | Event condition |
 | --- | --- |
-| CPU / memory | At least 90% |
+| CPU / memory | At least 80% |
 | Swap occupancy | At least 50%; this is occupancy, not evidence of active swapping |
 | CPU temperature | At least 80 °C; a review threshold, not a hardware safety limit |
-| GPU utilisation | At least 95% |
+| GPU utilisation | At least 80% |
 | Network RX / TX | At least 6× the prior mean, with a 1 MB/s minimum |
 | Disk read / write | At least 6× the prior mean, with a 10 MB/s minimum |
 
@@ -230,26 +230,31 @@ peak statistics but do not generate an event.
 
 To offer historical process evidence, the collector reads `/proc/PID/stat` once
 per visible process each five-second interval. It keeps only consecutive CPU
-counters in memory and saves at most two process records per sample: the largest
-observed CPU user and largest resident-memory user. No command arguments,
+counters in memory and saves at most three process records per sample: the largest
+observed CPU user, the largest resident-memory user, and the busiest GPU process.
+GPU attribution uses NVML per-process utilisation (SM %), averaged per process
+over the interval since the previous sample. Drivers or GPUs without that
+feature simply give no GPU process. No command arguments,
 environment variables, process lists, or stack traces are stored. RSS is an
 approximate resident size including shared pages. Field definitions follow the
 [Linux kernel proc documentation](https://docs.kernel.org/filesystems/proc.html).
 CPU process percentages are shares of the whole machine, matching the CPU graph.
 PID and process start time identify consecutive readings, avoiding PID reuse.
 
-CPU/memory events show the largest observed user at the event's raw peak as a
+CPU, memory and GPU events show the largest observed user at the event's raw peak as a
 **possible contributor**, not a proven cause. Short-lived or inaccessible
 processes can be missed. Container processes may have generic names; services
 and containers are not resolved. Other event types show attribution unavailable.
 Old samples show unknown process evidence; viewing present processes cannot
 reconstruct a historical cause.
 
-Restart the collector with the new binary to begin saving the new network details.
-It transactionally upgrades schema versions 1 or 2 to 3 and preserves existing samples
+Restart the collector with the new binary to begin saving the new details.
+It transactionally upgrades schema versions 1 to 3 to 4 and preserves existing samples
 and process evidence. Viewing an old database works read-only without migrating it.
-Older Lantern binaries cannot open schema version 3; use the updated viewer and collector together.
+Older Lantern binaries cannot open schema version 4; use the updated viewer and collector together.
 Process evidence expires with its sample under the same retention policy.
+`lantern --snapshot` names the busiest CPU, memory or GPU process, but only while
+that metric is at or above its event threshold (CPU, memory and GPU 80 %).
 Automatic startup is optional: `scripts/install-user.sh` configures the user service.
 Building or running Lantern alone never installs a service.
 
@@ -292,6 +297,6 @@ it, and `cli`/`graph` present it. The library exposes the shared `SystemSample`,
 SQLite range queries (including streaming reads), and history bucketing so future
 interfaces can reuse them.
 
-Lantern 1.0.1 provides local collection and interactive history. It has no remote
+Lantern 1.1 provides local collection and interactive history. It has no remote
 API, notification service, or multi-GPU view. The optional installer configures
 automatic collection; building the binary alone does not install a service.

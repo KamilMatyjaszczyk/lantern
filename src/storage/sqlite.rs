@@ -15,39 +15,41 @@ const INSERT: &str = "INSERT INTO samples (
     net_ethernet_rx, net_ethernet_tx, net_ethernet_rx_errors, net_ethernet_tx_errors, net_ethernet_rx_drops, net_ethernet_tx_drops,
     net_wifi_rx, net_wifi_tx, net_wifi_rx_errors, net_wifi_tx_errors, net_wifi_rx_drops, net_wifi_tx_drops,
     net_virtual_rx, net_virtual_tx, net_virtual_rx_errors, net_virtual_tx_errors, net_virtual_rx_drops, net_virtual_tx_drops,
-    net_unknown_rx, net_unknown_tx, net_unknown_rx_errors, net_unknown_tx_errors, net_unknown_rx_drops, net_unknown_tx_drops
-) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50)";
+    net_unknown_rx, net_unknown_tx, net_unknown_rx_errors, net_unknown_tx_errors, net_unknown_rx_drops, net_unknown_tx_drops,
+    top_gpu_pid, top_gpu_name, top_gpu_start, top_gpu_usage
+) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, ?39, ?40, ?41, ?42, ?43, ?44, ?45, ?46, ?47, ?48, ?49, ?50, ?51, ?52, ?53, ?54)";
 
-const QUERY_V1: &str = "SELECT
-    timestamp, cpu_percent, load_1, load_5, load_15,
+// Column groups by the schema version that introduced them. Older databases
+// get NULLs for the groups they lack, so every version reads the same shape.
+const BASE_COLUMNS: &str = "timestamp, cpu_percent, load_1, load_5, load_15,
     memory_used, memory_total, swap_used, swap_total,
     network_rx_rate, network_tx_rate, disk_read_rate, disk_write_rate,
-    cpu_temperature, gpu_utilisation, gpu_memory_used, gpu_memory_total, gpu_temperature,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
-FROM samples WHERE timestamp >= ?1 AND timestamp < ?2 ORDER BY timestamp, id";
-const QUERY_V2: &str = "SELECT
-    timestamp, cpu_percent, load_1, load_5, load_15,
-    memory_used, memory_total, swap_used, swap_total,
-    network_rx_rate, network_tx_rate, disk_read_rate, disk_write_rate,
-    cpu_temperature, gpu_utilisation, gpu_memory_used, gpu_memory_total, gpu_temperature,
-    top_cpu_pid, top_cpu_name, top_cpu_start, top_cpu_usage,
-    top_memory_pid, top_memory_name, top_memory_start, top_memory_usage,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
-FROM samples WHERE timestamp >= ?1 AND timestamp < ?2 ORDER BY timestamp, id";
-
-const QUERY: &str = "SELECT
-    timestamp, cpu_percent, load_1, load_5, load_15,
-    memory_used, memory_total, swap_used, swap_total,
-    network_rx_rate, network_tx_rate, disk_read_rate, disk_write_rate,
-    cpu_temperature, gpu_utilisation, gpu_memory_used, gpu_memory_total, gpu_temperature,
-    top_cpu_pid, top_cpu_name, top_cpu_start, top_cpu_usage,
-    top_memory_pid, top_memory_name, top_memory_start, top_memory_usage,
-    net_ethernet_rx, net_ethernet_tx, net_ethernet_rx_errors, net_ethernet_tx_errors, net_ethernet_rx_drops, net_ethernet_tx_drops,
+    cpu_temperature, gpu_utilisation, gpu_memory_used, gpu_memory_total, gpu_temperature";
+const PROCESS_COLUMNS: &str = "top_cpu_pid, top_cpu_name, top_cpu_start, top_cpu_usage,
+    top_memory_pid, top_memory_name, top_memory_start, top_memory_usage";
+const NETWORK_COLUMNS: &str = "net_ethernet_rx, net_ethernet_tx, net_ethernet_rx_errors, net_ethernet_tx_errors, net_ethernet_rx_drops, net_ethernet_tx_drops,
     net_wifi_rx, net_wifi_tx, net_wifi_rx_errors, net_wifi_tx_errors, net_wifi_rx_drops, net_wifi_tx_drops,
     net_virtual_rx, net_virtual_tx, net_virtual_rx_errors, net_virtual_tx_errors, net_virtual_rx_drops, net_virtual_tx_drops,
-    net_unknown_rx, net_unknown_tx, net_unknown_rx_errors, net_unknown_tx_errors, net_unknown_rx_drops, net_unknown_tx_drops
-FROM samples WHERE timestamp >= ?1 AND timestamp < ?2 ORDER BY timestamp, id";
+    net_unknown_rx, net_unknown_tx, net_unknown_rx_errors, net_unknown_tx_errors, net_unknown_rx_drops, net_unknown_tx_drops";
+const GPU_PROCESS_COLUMNS: &str = "top_gpu_pid, top_gpu_name, top_gpu_start, top_gpu_usage";
+const CURRENT_VERSION: i64 = 4;
+
+fn query(version: i64) -> String {
+    let group = |since: i64, columns: &str| {
+        if version >= since {
+            columns.to_owned()
+        } else {
+            vec!["NULL"; columns.split(',').count()].join(", ")
+        }
+    };
+    format!(
+        "SELECT {BASE_COLUMNS}, {}, {}, {} FROM samples \
+         WHERE timestamp >= ?1 AND timestamp < ?2 ORDER BY timestamp, id",
+        group(2, PROCESS_COLUMNS),
+        group(3, NETWORK_COLUMNS),
+        group(4, GPU_PROCESS_COLUMNS),
+    )
+}
 
 pub struct Database {
     connection: Connection,
@@ -88,14 +90,8 @@ impl Database {
                 }
                 return Err(Error::UnsupportedSchema(version));
             }
-            1 => {
-                connection.prepare(QUERY_V1)?;
-            }
-            2 => {
-                connection.prepare(QUERY_V2)?;
-            }
-            3 => {
-                connection.prepare(QUERY)?;
+            1..=CURRENT_VERSION => {
+                connection.prepare(&query(version))?;
             }
             other => return Err(Error::UnsupportedSchema(other)),
         }
@@ -142,21 +138,27 @@ impl Database {
                 transaction.execute_batch(include_str!("schema.sql"))?;
                 transaction.execute_batch(include_str!("processes.sql"))?;
                 transaction.execute_batch(include_str!("network.sql"))?;
+                transaction.execute_batch(include_str!("gpu_process.sql"))?;
             }
             1 => {
                 transaction.execute_batch(include_str!("processes.sql"))?;
                 transaction.execute_batch(include_str!("network.sql"))?;
+                transaction.execute_batch(include_str!("gpu_process.sql"))?;
             }
-            2 => transaction.execute_batch(include_str!("network.sql"))?,
-            3 => {
-                transaction.prepare(QUERY)?;
+            2 => {
+                transaction.execute_batch(include_str!("network.sql"))?;
+                transaction.execute_batch(include_str!("gpu_process.sql"))?;
+            }
+            3 => transaction.execute_batch(include_str!("gpu_process.sql"))?,
+            CURRENT_VERSION => {
+                transaction.prepare(&query(CURRENT_VERSION))?;
             }
             other => return Err(Error::UnsupportedSchema(other)),
         }
         transaction.commit()?;
         Ok(Self {
             connection,
-            version: 3,
+            version: CURRENT_VERSION,
         })
     }
 
@@ -231,11 +233,7 @@ impl Database {
         if end < start {
             return Err(Error::InvalidTimeRange);
         }
-        let mut statement = self.connection.prepare(match self.version {
-            1 => QUERY_V1,
-            2 => QUERY_V2,
-            _ => QUERY,
-        })?;
+        let mut statement = self.connection.prepare(&query(self.version))?;
         let rows = statement.query_map(params![start, end], read_sample)?;
         for row in rows {
             visit(row?);
@@ -262,7 +260,10 @@ fn insert_sample(statement: &mut Statement<'_>, sample: &SystemSample) -> Result
             return Err(Error::InvalidSample(name));
         }
     }
-    for process in [&sample.top_cpu, &sample.top_memory].into_iter().flatten() {
+    for process in [&sample.top_cpu, &sample.top_memory, &sample.top_gpu]
+        .into_iter()
+        .flatten()
+    {
         if !process.usage.is_finite()
             || process.usage < 0.0
             || process.pid == 0
@@ -272,8 +273,12 @@ fn insert_sample(statement: &mut Statement<'_>, sample: &SystemSample) -> Result
             return Err(Error::InvalidSample("process evidence"));
         }
     }
-    if sample.top_cpu.as_ref().is_some_and(|p| p.usage > 100.0) {
-        return Err(Error::InvalidSample("process CPU"));
+    if [&sample.top_cpu, &sample.top_gpu]
+        .into_iter()
+        .flatten()
+        .any(|p| p.usage > 100.0)
+    {
+        return Err(Error::InvalidSample("process CPU or GPU"));
     }
     if sample
         .network_groups
@@ -286,6 +291,7 @@ fn insert_sample(statement: &mut Statement<'_>, sample: &SystemSample) -> Result
     }
     let cpu = sample.top_cpu.as_ref();
     let memory = sample.top_memory.as_ref();
+    let gpu = sample.top_gpu.as_ref();
     statement.execute(params![
         sample.timestamp,
         sample.cpu_percent,
@@ -337,6 +343,10 @@ fn insert_sample(statement: &mut Statement<'_>, sample: &SystemSample) -> Result
         sample.network_groups[3][3],
         sample.network_groups[3][4],
         sample.network_groups[3][5],
+        gpu.map(|p| p.pid),
+        gpu.map(|p| p.name.as_str()),
+        sql_bytes(gpu.map(|p| p.start_ticks))?,
+        gpu.map(|p| p.usage),
     ])?;
     Ok(())
 }
@@ -370,10 +380,15 @@ fn read_process(row: &Row<'_>, offset: usize) -> rusqlite::Result<Option<Process
 }
 
 fn read_sample(row: &Row<'_>) -> rusqlite::Result<SystemSample> {
+    let mut network_groups = [[None; 6]; 4];
+    for (index, value) in network_groups.iter_mut().flatten().enumerate() {
+        *value = row.get(26 + index)?;
+    }
     Ok(SystemSample {
         timestamp: row.get(0)?,
         top_cpu: read_process(row, 18)?,
         top_memory: read_process(row, 22)?,
+        top_gpu: read_process(row, 50)?,
         cpu_percent: row.get(1)?,
         load_1: row.get(2)?,
         load_5: row.get(3)?,
@@ -382,40 +397,7 @@ fn read_sample(row: &Row<'_>) -> rusqlite::Result<SystemSample> {
         memory_total: read_bytes(row, 6)?,
         swap_used: read_bytes(row, 7)?,
         swap_total: read_bytes(row, 8)?,
-        network_groups: [
-            [
-                row.get(26)?,
-                row.get(27)?,
-                row.get(28)?,
-                row.get(29)?,
-                row.get(30)?,
-                row.get(31)?,
-            ],
-            [
-                row.get(32)?,
-                row.get(33)?,
-                row.get(34)?,
-                row.get(35)?,
-                row.get(36)?,
-                row.get(37)?,
-            ],
-            [
-                row.get(38)?,
-                row.get(39)?,
-                row.get(40)?,
-                row.get(41)?,
-                row.get(42)?,
-                row.get(43)?,
-            ],
-            [
-                row.get(44)?,
-                row.get(45)?,
-                row.get(46)?,
-                row.get(47)?,
-                row.get(48)?,
-                row.get(49)?,
-            ],
-        ],
+        network_groups,
         network_rx_rate: row.get(9)?,
         network_tx_rate: row.get(10)?,
         disk_read_rate: row.get(11)?,
@@ -478,6 +460,12 @@ mod tests {
                 name: "database".into(),
                 start_ticks: 124,
                 usage: 1_000_000.0,
+            }),
+            top_gpu: Some(ProcessUsage {
+                pid: 44,
+                name: "renderer".into(),
+                start_ticks: 125,
+                usage: 75.5,
             }),
             cpu_percent: Some(12.5),
             load_1: Some(0.42),
@@ -580,6 +568,35 @@ mod tests {
     }
 
     #[test]
+    fn version_three_upgrades_with_unknown_gpu_process() {
+        let fixture = Fixture::new();
+        fs::create_dir_all(fixture.path().parent().unwrap()).unwrap();
+        let old = Connection::open(fixture.path()).unwrap();
+        for sql in [
+            include_str!("schema.sql"),
+            include_str!("processes.sql"),
+            include_str!("network.sql"),
+        ] {
+            old.execute_batch(sql).unwrap();
+        }
+        old.execute(
+            "INSERT INTO samples(timestamp,gpu_utilisation) VALUES(10,99)",
+            [],
+        )
+        .unwrap();
+        drop(old);
+        let reader = Database::open_existing(fixture.path()).unwrap().unwrap();
+        let rows = reader.query_range(0, 20).unwrap();
+        assert_eq!(rows[0].gpu_utilisation, Some(99));
+        assert!(rows[0].top_gpu.is_none());
+        drop(reader);
+        let writer = fixture.open();
+        assert_eq!(writer.query_range(0, 20).unwrap(), rows);
+        writer.insert(&full_sample(20)).unwrap();
+        assert_eq!(writer.query_range(20, 21).unwrap(), vec![full_sample(20)]);
+    }
+
+    #[test]
     fn invalid_process_evidence_rolls_back_batch_and_retention_removes_evidence() {
         let fixture = Fixture::new();
         let mut database = fixture.open();
@@ -589,6 +606,9 @@ mod tests {
         assert!(database.query_range(0, 30).unwrap().is_empty());
         let mut invalid = full_sample(20);
         invalid.top_cpu.as_mut().unwrap().start_ticks = u64::MAX;
+        assert!(database.insert(&invalid).is_err());
+        let mut invalid = full_sample(20);
+        invalid.top_gpu.as_mut().unwrap().usage = 100.5;
         assert!(database.insert(&invalid).is_err());
         database.insert(&full_sample(10)).unwrap();
         database.delete_before(11).unwrap();

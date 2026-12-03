@@ -1,7 +1,8 @@
 //! Bounded, coloured terminal frames. Text and colour are separate so ANSI
 //! escapes never participate in clipping or terminal-width calculations.
 use super::{
-    MARGIN, Pages, columns, curve, glyph, local_time, rate_scale, temperature_top, time_axis,
+    MARGIN, Pages, columns, curve, glyph, local_time, percent_top, plot_row, rate_scale,
+    temperature_top, time_axis,
 };
 use crossterm::{
     cursor::MoveTo,
@@ -195,7 +196,7 @@ fn shared_scale(history: &History, selected: usize) -> (f64, f64, &'static str) 
     } else if selected <= 1 || selected >= 6 {
         (1.0, 100.0, "%")
     } else {
-        (1.0, ((peak / 20.0).ceil() * 20.0).clamp(20.0, 100.0), "%")
+        (1.0, percent_top(peak), "%")
     }
 }
 
@@ -452,11 +453,7 @@ pub(super) fn frame(
             } else {
                 top * divisor
             };
-            plot_height
-                - 1
-                - (event.peak / scale * (plot_height - 1) as f64)
-                    .round()
-                    .clamp(0.0, (plot_height - 1) as f64) as usize
+            plot_row(event.peak, scale, plot_height)
         });
         for (row, cells) in grid.iter().enumerate() {
             let factor = (plot_height - row - 1) as f64 / (plot_height - 1) as f64;
@@ -591,6 +588,23 @@ mod tests {
     use super::*;
     use lantern::model::SystemSample;
 
+    fn test_frame(
+        history: &History,
+        selected: usize,
+        size: (u16, u16),
+        events: &Events,
+        selected_event: usize,
+    ) -> Frame {
+        frame(
+            history,
+            &Pages::new(0, 39).unwrap(),
+            selected,
+            size,
+            events,
+            selected_event,
+        )
+    }
+
     #[test]
     fn frames_fit_small_normal_and_large_terminals_with_and_without_gpu() {
         for size in [
@@ -610,14 +624,7 @@ mod tests {
                 sample.gpu_utilisation = gpu;
                 history.add(&sample);
                 for (selected, title) in TITLES.iter().enumerate().take(metric_count(&history)) {
-                    let lines = frame(
-                        &history,
-                        &Pages::new(0, 99).unwrap(),
-                        selected,
-                        size,
-                        &Events::default(),
-                        0,
-                    );
+                    let lines = test_frame(&history, selected, size, &Events::default(), 0);
                     assert!(lines.len() <= usize::from(size.1));
                     assert!(
                         lines
@@ -654,7 +661,7 @@ mod tests {
         }
         let events = analyzer.finish();
         for size in [(32, 12), (40, 16), (80, 24), (120, 40)] {
-            let lines = frame(&history, &Pages::new(0, 39).unwrap(), 0, size, &events, 0);
+            let lines = test_frame(&history, 0, size, &events, 0);
             assert_eq!(lines.len(), usize::from(size.1));
             assert!(
                 lines
@@ -691,15 +698,7 @@ mod tests {
         assert_eq!(events.items.len(), 1);
         assert_eq!(events.items[0].peak, 101.6);
         assert_eq!(history.series[1].summary.peak(), Some((101.6, 15)));
-        let frame = frame(
-            &history,
-            &Pages::new(0, 39).unwrap(),
-            0,
-            (100, 24),
-            &events,
-            0,
-        )
-        .join("\n");
+        let frame = test_frame(&history, 0, (100, 24), &events, 0).join("\n");
         assert!(frame.contains("use % left · temp °C right"));
         assert!(frame.contains("│ 110.0"));
         assert!(frame.contains("peak 101.6 °C"));
@@ -741,14 +740,7 @@ mod tests {
         assert_eq!(events.items.len(), 9);
         for (index, event) in events.items.iter().enumerate() {
             let metric = event_metric(event.kind);
-            let frame = frame(
-                &history,
-                &Pages::new(0, 120).unwrap(),
-                metric,
-                (80, 24),
-                &events,
-                index,
-            );
+            let frame = test_frame(&history, metric, (80, 24), &events, index);
             let expected_column = MARGIN + event_column(&history, event).unwrap();
             assert!(
                 frame.paints.iter().any(|p| p.column == expected_column
@@ -781,14 +773,7 @@ mod tests {
                 sample.cpu_percent = cpu;
                 sample.cpu_temperature = temperature;
                 history.add(&sample);
-                let f = frame(
-                    &history,
-                    &Pages::new(0, 39).unwrap(),
-                    0,
-                    (80, 24),
-                    &Events::default(),
-                    0,
-                );
+                let f = test_frame(&history, 0, (80, 24), &Events::default(), 0);
                 if temperature.is_some() {
                     assert!(
                         f.paints
@@ -814,27 +799,11 @@ mod tests {
         sample.gpu_memory_total = Some(8 * 1024_u64.pow(3));
         h.add(&sample);
         assert_eq!(metric_count(&h), 8);
-        let gpu = frame(
-            &h,
-            &Pages::new(0, 99).unwrap(),
-            6,
-            (100, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let gpu = test_frame(&h, 6, (100, 24), &Events::default(), 0).join("\n");
         assert!(gpu.contains("105.0 °C") && gpu.contains("│ 110.0"), "{gpu}");
         assert!(gpu.contains("VRAM 2.00/8.00 GiB · 25.0 %"));
         assert!(gpu.contains("GPU avg N/A"));
-        let vram = frame(
-            &h,
-            &Pages::new(0, 99).unwrap(),
-            7,
-            (100, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let vram = test_frame(&h, 7, (100, 24), &Events::default(), 0).join("\n");
         assert!(vram.contains("VRAM avg 25.0 %"));
         h.add(&SystemSample::new(10));
         assert!(detail(&h, 6).unwrap().contains("VRAM N/A"));
@@ -880,15 +849,7 @@ mod tests {
             (2, "250.0 B/s", "1.00", "3.00"),
             (3, "500.0 B/s", "2.00", "N/A"),
         ] {
-            let f = frame(
-                &h,
-                &Pages::new(0, 39).unwrap(),
-                selected,
-                (80, 24),
-                &events,
-                0,
-            )
-            .join("\n");
+            let f = test_frame(&h, selected, (80, 24), &events, 0).join("\n");
             for name in lantern::model::NETWORK_GROUP_NAMES {
                 assert!(
                     f.contains(&format!(
@@ -913,38 +874,14 @@ mod tests {
         }
         assert_eq!(shared_scale(&history, 2), (1_000_000.0, 1.0, "MB/s"));
         assert_eq!(shared_scale(&history, 3), (1_000_000.0, 10.0, "MB/s"));
-        let rx = frame(
-            &history,
-            &Pages::new(0, 39).unwrap(),
-            2,
-            (100, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let rx = test_frame(&history, 2, (100, 24), &Events::default(), 0).join("\n");
         assert!(rx.contains("RX (MB/s)"));
         assert!(rx.contains("RX ~10.0 MB/10s"));
         assert!(!rx.contains("TX"));
-        let tx = frame(
-            &history,
-            &Pages::new(0, 39).unwrap(),
-            3,
-            (100, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let tx = test_frame(&history, 3, (100, 24), &Events::default(), 0).join("\n");
         assert!(tx.contains("TX ~100.0 MB/10s"));
         assert!(!tx.contains("RX"));
-        let disk = frame(
-            &history,
-            &Pages::new(0, 39).unwrap(),
-            5,
-            (80, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let disk = test_frame(&history, 5, (80, 24), &Events::default(), 0).join("\n");
         assert!(disk.contains("Write avg 5.0 MB/s"));
         assert!(!disk.contains("Read avg"));
     }
@@ -958,28 +895,12 @@ mod tests {
         sample.swap_used = Some(0);
         sample.swap_total = Some(0);
         history.add(&sample);
-        let text = frame(
-            &history,
-            &Pages::new(0, 39).unwrap(),
-            1,
-            (80, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let text = test_frame(&history, 1, (80, 24), &Events::default(), 0).join("\n");
         assert!(text.contains("RAM 2.00/4.00 GiB"));
         assert!(text.contains("Swap disabled"));
         assert_eq!(shared_scale(&history, 1), (1.0, 100.0, "%"));
         history.add(&SystemSample::new(10));
-        let text = frame(
-            &history,
-            &Pages::new(0, 39).unwrap(),
-            1,
-            (80, 24),
-            &Events::default(),
-            0,
-        )
-        .join("\n");
+        let text = test_frame(&history, 1, (80, 24), &Events::default(), 0).join("\n");
         assert!(text.contains("Last: RAM N/A · swap N/A"));
         assert!(!text.contains("Swap disabled"));
     }

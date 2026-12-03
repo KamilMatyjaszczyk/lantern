@@ -51,6 +51,14 @@ fn cpu_usage(stat: &Stat, previous: Option<&(u64, u64)>, total: Option<u64>) -> 
     (usage > 0.0 && usage <= 100.0).then_some(usage)
 }
 
+/// Name and start time of a live process, to label evidence from other sources.
+pub fn identify(pid: u32) -> Option<(String, u64)> {
+    let text = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The page size only scales RSS, which is unused here.
+    let stat = parse(&text, 1).filter(|stat| stat.pid == pid)?;
+    Some((stat.name, stat.start))
+}
+
 pub struct ProcessSampler {
     previous: HashMap<u32, (u64, u64)>,
     cpu: Option<CpuCounters>,

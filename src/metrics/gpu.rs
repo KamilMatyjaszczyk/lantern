@@ -4,11 +4,13 @@ pub struct GpuMemory {
     pub total_bytes: u64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub struct GpuMetrics {
     pub utilisation: Option<u32>,
     pub memory: Option<GpuMemory>,
     pub temperature: Option<u32>,
+    /// Busiest process (pid, SM utilisation %) since the previous sample.
+    pub top_process: Option<(u32, f64)>,
 }
 
 impl GpuMetrics {
@@ -29,6 +31,7 @@ impl GpuMetrics {
             utilisation,
             memory,
             temperature,
+            top_process: None,
         })
     }
 }
@@ -38,6 +41,9 @@ pub struct GpuCollector {
     nvml: nvml_wrapper::Nvml,
     #[cfg(feature = "nvidia")]
     uuid: String,
+    /// Newest per-process reading seen; the next query covers only newer ones.
+    #[cfg(feature = "nvidia")]
+    last_seen: u64,
 }
 
 #[cfg(feature = "nvidia")]
@@ -53,24 +59,55 @@ impl GpuCollector {
         // sample cannot silently switch to another GPU if indices change.
         let uuid = (0..nvml.device_count().ok()?)
             .find_map(|index| nvml.device_by_index(index).ok()?.uuid().ok())?;
-        Some(Self { nvml, uuid })
+        Some(Self {
+            nvml,
+            uuid,
+            last_seen: 0,
+        })
     }
 
-    pub fn sample(&self) -> Option<GpuMetrics> {
+    pub fn sample(&mut self) -> Option<GpuMetrics> {
         use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 
         // Retain the NVML instance for repeated sampling; dropping it shuts
         // NVML down. No subprocesses or driver/header dependencies at build time.
         let device = self.nvml.device_by_uuid(self.uuid.as_str()).ok()?;
-        GpuMetrics::from_readings(
+        let mut metrics = GpuMetrics::from_readings(
             device.utilization_rates().ok().map(|rates| rates.gpu),
             device.memory_info().ok().map(|memory| GpuMemory {
                 used_bytes: memory.used,
                 total_bytes: memory.total,
             }),
             device.temperature(TemperatureSensor::Gpu).ok(),
-        )
+        )?;
+        // Unsupported or failing per-process stats only mean "unknown process".
+        if let Ok(readings) = device.process_utilization_stats(self.last_seen) {
+            self.last_seen = readings
+                .iter()
+                .map(|r| r.timestamp)
+                .max()
+                .unwrap_or(self.last_seen);
+            metrics.top_process = busiest(readings.iter().map(|r| (r.pid, r.sm_util)));
+        }
+        Some(metrics)
     }
+}
+
+/// Average each process's readings over the window; the highest average wins.
+/// Processes with no GPU activity or invalid readings are ignored.
+#[cfg(any(feature = "nvidia", test))]
+fn busiest(readings: impl Iterator<Item = (u32, u32)>) -> Option<(u32, f64)> {
+    let mut totals = std::collections::HashMap::<u32, (u64, u64)>::new();
+    for (pid, util) in readings.filter(|&(pid, util)| pid > 0 && util <= 100) {
+        let (sum, count) = totals.entry(pid).or_default();
+        *sum += u64::from(util);
+        *count += 1;
+    }
+    totals
+        .into_iter()
+        .map(|(pid, (sum, count))| (pid, sum as f64 / count as f64))
+        .filter(|&(_, usage)| usage > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
 }
 
 #[cfg(not(feature = "nvidia"))]
@@ -79,7 +116,7 @@ impl GpuCollector {
         None
     }
 
-    pub fn sample(&self) -> Option<GpuMetrics> {
+    pub fn sample(&mut self) -> Option<GpuMetrics> {
         None
     }
 }
@@ -165,5 +202,22 @@ mod tests {
     #[test]
     fn disabled_feature_never_initialises_gpu() {
         assert!(GpuCollector::new().is_none());
+    }
+
+    #[test]
+    fn busiest_process_has_the_highest_average_and_ignores_idle_or_invalid_readings() {
+        let readings = [
+            (10, 100),
+            (10, 0),
+            (20, 60),
+            (20, 60),
+            (30, 0),
+            (0, 90),
+            (40, 101),
+        ];
+        // pid 10 averages 50, pid 20 averages 60; 0, 30 and 40 are ignored.
+        assert_eq!(busiest(readings.into_iter()), Some((20, 60.0)));
+        assert_eq!(busiest([(30, 0)].into_iter()), None);
+        assert_eq!(busiest(std::iter::empty()), None);
     }
 }

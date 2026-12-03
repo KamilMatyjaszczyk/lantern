@@ -1,7 +1,9 @@
 use std::{
     error::Error,
     io::{self, Read, Write},
+    net::SocketAddr,
     os::unix::net::UnixStream,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -22,7 +24,7 @@ const BATCH_SIZE: usize = 6;
 const RETENTION_SECONDS: i64 = 7 * 24 * 60 * 60;
 const CLEANUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-pub fn run() -> Result<(), Box<dyn Error>> {
+pub fn run(metrics_addr: Option<SocketAddr>) -> Result<(), Box<dyn Error>> {
     let mut shutdown = Shutdown::new()?;
     let path = default_db_path()?;
     let mut database = Database::open(&path)?;
@@ -33,6 +35,19 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let mut sampler = Sampler::new();
     let mut processes = crate::metrics::process::ProcessSampler::new();
     let mut pending = PendingSamples::new();
+    let latest = metrics_addr.and_then(|addr| {
+        let shared = Arc::new(Mutex::new(None));
+        match crate::metrics_server::spawn(addr, Arc::clone(&shared)) {
+            Ok(()) => Some(shared),
+            Err(error) => {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "lantern: metrics endpoint disabled; cannot start thread: {error}"
+                );
+                None
+            }
+        }
+    });
     // A closed log pipe or full log destination must not abort collection.
     let _ = writeln!(
         io::stderr().lock(),
@@ -46,6 +61,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         match sampler.sample() {
             Ok(mut sample) => {
                 processes.sample(&mut sample);
+                if let Some(latest) = &latest {
+                    *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(sample.clone());
+                }
                 if pending.push(sample) {
                     let _ = writeln!(
                         io::stderr().lock(),

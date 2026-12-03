@@ -17,7 +17,8 @@ pub struct MachineInfo {
 }
 
 /// Largest observed process user at a sample, not proof of causality.
-/// `usage` is percent of the whole machine for CPU, bytes of RSS for memory.
+/// `usage` is percent of the whole machine for CPU, bytes of RSS for memory,
+/// and percent of the GPU for GPU.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessUsage {
     pub pid: u32,
@@ -38,6 +39,8 @@ pub struct SystemSample {
     pub timestamp: i64,
     pub top_cpu: Option<ProcessUsage>,
     pub top_memory: Option<ProcessUsage>,
+    /// `usage` is the process's GPU (SM) utilisation in percent.
+    pub top_gpu: Option<ProcessUsage>,
     pub cpu_percent: Option<f64>,
     pub load_1: Option<f64>,
     pub load_5: Option<f64>,
@@ -65,6 +68,7 @@ impl SystemSample {
             timestamp,
             top_cpu: None,
             top_memory: None,
+            top_gpu: None,
             cpu_percent: None,
             load_1: None,
             load_5: None,

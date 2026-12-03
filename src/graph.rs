@@ -379,17 +379,13 @@ fn format_duration(seconds: i64) -> String {
 
 fn event_process(event: &ResourceEvent) -> String {
     let Some(process) = &event.process else {
-        return if matches!(event.kind, Kind::Cpu | Kind::Memory) {
+        return if matches!(event.kind, Kind::Cpu | Kind::Memory | Kind::Gpu) {
             "Process unknown · no evidence at peak".into()
         } else {
             "Process unknown · attribution unavailable for this metric".into()
         };
     };
-    let usage = if event.kind == Kind::Cpu {
-        format!("{:.1}% machine CPU", process.usage)
-    } else {
-        format!("{:.1} MiB RSS", process.usage / (1024.0 * 1024.0))
-    };
+    let usage = crate::cli::process_usage_text(event.kind, process.usage);
     // Sanitize again: history may have been imported or modified externally.
     let name: String = process
         .name
@@ -439,17 +435,14 @@ fn render(output: &mut impl Write, history: &History, events: &Events) -> io::Re
     }
     writeln!(output, "{} samples · local time", history.rows)?;
     writeln!(output, "Events: {} · analysed on view", events.total)?;
+    let width = terminal_width();
     for event in &events.items {
         for line in [
             event_summary(event),
             event_process(event),
             event_rule(event),
         ] {
-            writeln!(
-                output,
-                "{}",
-                line.chars().take(terminal_width()).collect::<String>()
-            )?;
+            writeln!(output, "{}", line.chars().take(width).collect::<String>())?;
         }
     }
     if events.total > events.items.len() {
@@ -506,6 +499,19 @@ enum PlotUnit {
     Rate,
 }
 
+fn percent_top(peak: f64) -> f64 {
+    ((peak / 20.0).ceil() * 20.0).clamp(20.0, 100.0)
+}
+
+/// Row of `value` in a plot of `height` rows whose top row is `scale`.
+fn plot_row(value: f64, scale: f64, height: usize) -> usize {
+    height
+        - 1
+        - (value / scale * (height - 1) as f64)
+            .round()
+            .clamp(0.0, (height - 1) as f64) as usize
+}
+
 fn temperature_top(peak: f64) -> f64 {
     // Temperatures above 100 °C are valid readings, not invalid percentages.
     ((peak / 10.0).ceil() * 10.0).max(10.0)
@@ -534,7 +540,7 @@ fn render_series(
     } else if temperature {
         temperature_top(peak)
     } else {
-        ((peak / 20.0).ceil() * 20.0).clamp(20.0, 100.0)
+        percent_top(peak)
     };
     if rate {
         writeln!(output, "\n{title} ({unit})")?;
@@ -596,11 +602,7 @@ fn curve(series: &Series, scale: f64, height: usize, peaks: bool) -> Vec<Vec<u8>
         let Some((mean, (first, last))) = reading.zip(bucket.timestamps()) else {
             continue;
         };
-        let y = height
-            - 1
-            - (mean / scale * (height - 1) as f64)
-                .round()
-                .clamp(0.0, (height - 1) as f64) as usize;
+        let y = plot_row(mean, scale, height);
         grid[y][x] |= POINT;
         if let Some((px, py, time)) = previous {
             // Join normal five-second readings even at high zoom. Preserve

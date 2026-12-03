@@ -48,7 +48,7 @@ launcher = home / '.local/bin/lantern'
 cli_env = dict(env)
 cli_env.pop('LANTERN_DB')
 assert str(db_path) in run([str(launcher), '--status'], environment=cli_env)
-assert 'lantern 1.0.1' in run([str(launcher), '--version'], environment=cli_env)
+assert 'lantern 1.1.0' in run([str(launcher), '--version'], environment=cli_env)
 # Actual collection, graceful stop, and history survives an update.
 p = subprocess.Popen([str(launcher), '--collect'], env=cli_env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 try:

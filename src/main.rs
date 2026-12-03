@@ -2,6 +2,7 @@ mod cli;
 mod collector;
 mod graph;
 mod metrics;
+mod metrics_server;
 mod status;
 
 use lantern::model;
@@ -28,7 +29,7 @@ fn main() -> ExitCode {
 
     if let Err(error) = run(command) {
         // Consumers such as `head` may deliberately close the output early.
-        if command != Command::Collect
+        if !matches!(command, Command::Collect(_))
             && error
                 .downcast_ref::<io::Error>()
                 .is_some_and(|error| error.kind() == io::ErrorKind::BrokenPipe)
@@ -36,7 +37,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         let operation = match command {
-            Command::Collect => "collector failed",
+            Command::Collect(_) => "collector failed",
             Command::Graph => "cannot show history",
             Command::Snapshot => "cannot show snapshot",
             Command::Status => "cannot show status",
@@ -50,8 +51,8 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command) -> Result<(), Box<dyn Error>> {
-    if command == Command::Collect {
-        return collector::run();
+    if let Command::Collect(metrics_addr) = command {
+        return collector::run(metrics_addr);
     }
     let mut output = io::stdout().lock();
     match command {
@@ -64,7 +65,7 @@ fn run(command: Command) -> Result<(), Box<dyn Error>> {
         )?,
         Command::Graph => graph::run(&mut output)?,
         Command::Status => status::run(&mut output)?,
-        Command::Collect => unreachable!("collector handled before locking stdout"),
+        Command::Collect(_) => unreachable!("collector handled before locking stdout"),
     }
     output.flush()?;
     Ok(())

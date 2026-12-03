@@ -41,12 +41,12 @@ impl Kind {
             Self::NetworkRx | Self::NetworkTx | Self::DiskRead | Self::DiskWrite
         )
     }
-    fn floor(self) -> f64 {
+    pub fn floor(self) -> f64 {
         match self {
-            Self::Cpu | Self::Memory => 90.0,
+            Self::Cpu | Self::Memory => 80.0,
             Self::Swap => 50.0,
             Self::Temperature => 80.0,
-            Self::Gpu => 95.0,
+            Self::Gpu => 80.0,
             Self::NetworkRx | Self::NetworkTx => 1_000_000.0,
             Self::DiskRead | Self::DiskWrite => 10_000_000.0,
         }
@@ -189,6 +189,7 @@ impl Analyzer {
                 let process = match kind {
                     Kind::Cpu => sample.top_cpu.clone(),
                     Kind::Memory => sample.top_memory.clone(),
+                    Kind::Gpu => sample.top_gpu.clone(),
                     _ => None,
                 };
                 if let Some(event) = &mut rule.pending {
@@ -264,6 +265,27 @@ mod tests {
         assert_eq!((e.start, e.end, e.peak_time), (0, 50, 25));
         assert_eq!(e.peak, 99.0);
         assert_eq!(e.process.as_ref().unwrap().name, "worker");
+    }
+
+    #[test]
+    fn gpu_event_carries_the_gpu_process_not_the_cpu_one() {
+        let mut analyzer = Analyzer::new(0, 100);
+        for time in (0..=50).step_by(5) {
+            let mut sample = SystemSample::new(time);
+            sample.gpu_utilisation = Some(if time == 25 { 100 } else { 96 });
+            let process = |pid, name: &str| ProcessUsage {
+                pid,
+                name: name.into(),
+                start_ticks: 1,
+                usage: 50.0,
+            };
+            sample.top_cpu = Some(process(1, "cpu-hog"));
+            sample.top_gpu = (time == 25).then(|| process(2, "renderer"));
+            analyzer.add(&sample);
+        }
+        let events = analyzer.finish();
+        assert_eq!(events.items[0].kind, Kind::Gpu);
+        assert_eq!(events.items[0].process.as_ref().unwrap().name, "renderer");
     }
 
     #[test]
